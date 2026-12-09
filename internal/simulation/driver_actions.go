@@ -69,7 +69,11 @@ func (p *DriverActionProcessor) Process(ctx context.Context, event DueEvent) err
 		metrics.ObserveCallback("transition", "error", time.Since(start).Seconds())
 		return fmt.Errorf("apply simulation action for driver %q: %w", event.DriverID, err)
 	}
-	if response.Outcome != "APPLIED" && response.Outcome != "IDEMPOTENT_REPLAY" {
+	acceptedDeadline := action.Deadline != nil &&
+		(response.Outcome == "SCHEDULED" || response.Outcome == "IDEMPOTENT_REPLAY")
+	acceptedTransition := action.Transition != nil &&
+		(response.Outcome == "APPLIED" || response.Outcome == "IDEMPOTENT_REPLAY")
+	if !acceptedDeadline && !acceptedTransition {
 		metrics.ObserveCallback("transition", "unexpected", time.Since(start).Seconds())
 		return fmt.Errorf("Delivery returned unexpected action outcome %q for driver %q",
 			response.Outcome, event.DriverID)

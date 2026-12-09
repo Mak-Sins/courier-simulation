@@ -67,7 +67,7 @@ func TestDriverDeadlinesPersistBeforeTimersAndRestoreWithoutReroll(t *testing.T)
 			}
 
 			api := &fakeDriverActionAPI{
-				scheduleResponse: delivery.CommandResponse{Outcome: "APPLIED"},
+				scheduleResponse: delivery.CommandResponse{Outcome: "SCHEDULED"},
 				beforeSchedule: func() {
 					if got := timers.count(); got != 0 {
 						t.Errorf("Delivery deadline request observed %d local timers before persistence", got)
