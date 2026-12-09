@@ -2,8 +2,8 @@
 
 ## Status
 
-Ready for review. This document defines the first implementation scope for the
-Go Courier Simulator repository; no application code is included.
+Implementation in progress. This document defines the implementation scope for
+the Go Courier Simulator repository.
 
 ## Purpose
 

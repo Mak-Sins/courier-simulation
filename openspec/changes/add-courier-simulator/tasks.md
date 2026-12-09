@@ -2,8 +2,8 @@
 
 ## 1. Go service foundation
 
-- [ ] 1.1 Create the Go module and HTTP service skeleton with configurable Delivery URL, listen address, timeouts, and retry settings; verify `go test ./...` and the health endpoint pass.
-- [ ] 1.2 Add readiness state and a shared internal HTTP server; verify readiness stays false until a valid Delivery snapshot is loaded.
+- [x] 1.1 Create the Go module and HTTP service skeleton with configurable Delivery URL, listen address, timeouts, and retry settings; verify `go test ./...` and the health endpoint pass.
+- [x] 1.2 Add readiness state and a shared internal HTTP server; verify readiness stays false until a valid Delivery snapshot is loaded.
 
 ## 2. Delivery API client and recovery
 
