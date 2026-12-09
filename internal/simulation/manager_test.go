@@ -79,9 +79,6 @@ func TestDuplicateAssignmentDoesNotStartOrResetTimer(t *testing.T) {
 	if _, err := manager.Assign(context.Background(), other); !errors.Is(err, ErrDriverHasActiveAssignment) {
 		t.Fatalf("second active assignment error = %v, want ErrDriverHasActiveAssignment", err)
 	}
-	if err := manager.ArmDriverTimer(context.Background(), request.DriverID, now.Add(2*time.Minute)); !errors.Is(err, ErrDriverHasActiveAssignment) {
-		t.Fatalf("arming availability timer during assignment error = %v, want ErrDriverHasActiveAssignment", err)
-	}
 	if got := timers.count(); got != 2 {
 		t.Fatalf("timer creations after rejected commands = %d, want 2", got)
 	}
@@ -191,10 +188,11 @@ func TestConcurrentAssignmentsAreSerializedPerDriver(t *testing.T) {
 	}
 }
 
-func TestManagerArmsPersistedDriverDeadlineOnCommand(t *testing.T) {
+func TestManagerArmsPersistedDriverDeadlineAfterConfirmation(t *testing.T) {
 	now := time.Date(2026, 12, 9, 12, 0, 0, 0, time.UTC)
 	clock := &fakeClock{now: now}
 	timers := &manualTimerFactory{clock: clock}
+	random := &sequenceRandom{values: []int{0}}
 	manager, err := NewManager(context.Background(), []DriverRuntime{{
 		Snapshot: delivery.DriverSnapshot{
 			DriverID:       "driver-01",
@@ -202,27 +200,50 @@ func TestManagerArmsPersistedDriverDeadlineOnCommand(t *testing.T) {
 			StateVersion:   2,
 			StateChangedAt: now.Add(-time.Minute),
 		},
-	}}, ManagerOptions{Clock: clock, TimerFactory: timers})
+	}}, ManagerOptions{
+		Clock:         clock,
+		TimerFactory:  timers,
+		RandomFactory: func() RandomSource { return random },
+	})
 	if err != nil {
 		t.Fatalf("NewManager() error = %v", err)
 	}
 	defer manager.Close()
 
-	if got := timers.count(); got != 0 {
-		t.Fatalf("timers before persisted deadline command = %d, want 0", got)
+	actionEvent := receiveDueEvent(t, manager.DriverEvents())
+	if actionEvent.Kind != DriverActionDue ||
+		actionEvent.Action == nil ||
+		actionEvent.Action.Deadline == nil ||
+		actionEvent.Action.Transition != nil {
+		t.Fatalf("startup action = %+v, want selected deadline action", actionEvent)
 	}
-	deadline := now.Add(15 * time.Second)
-	if err := manager.ArmDriverTimer(context.Background(), "driver-01", deadline); err != nil {
-		t.Fatalf("ArmDriverTimer() error = %v", err)
+	deadline := actionEvent.Action.Deadline.Deadline
+	if want := now.Add(15 * time.Second); !deadline.Equal(want) {
+		t.Errorf("selected red deadline = %s, want %s", deadline, want)
+	}
+	if got := timers.count(); got != 0 {
+		t.Fatalf("timers before Delivery confirms deadline persistence = %d, want 0", got)
+	}
+	if err := manager.ConfirmDriverAction(context.Background(), "driver-01"); err != nil {
+		t.Fatalf("ConfirmDriverAction() error = %v", err)
 	}
 	if got := timers.count(); got != 1 {
-		t.Fatalf("timers after persisted deadline command = %d, want 1", got)
+		t.Fatalf("timers after Delivery confirms deadline persistence = %d, want 1", got)
 	}
 
+	clock.Set(deadline)
 	timers.timer(0).fire()
-	event := receiveDueEvent(t, manager.DriverEvents())
-	if event.Kind != DriverTransitionDue || event.DriverID != "driver-01" || !event.Deadline.Equal(deadline) {
-		t.Fatalf("driver timer event = %+v, want transition due at %s", event, deadline)
+	transitionEvent := receiveDueEvent(t, manager.DriverEvents())
+	if transitionEvent.Kind != DriverActionDue ||
+		transitionEvent.DriverID != "driver-01" ||
+		transitionEvent.Action == nil ||
+		transitionEvent.Action.Transition == nil ||
+		transitionEvent.Action.Transition.TargetState != delivery.DriverStateGreen ||
+		!transitionEvent.Action.Transition.OccurredAt.Equal(deadline) {
+		t.Fatalf("driver timer event = %+v, want RED-to-GREEN action at %s", transitionEvent, deadline)
+	}
+	if random.calls != 1 {
+		t.Errorf("random calls after persisted deadline fires = %d, want only the initial selection", random.calls)
 	}
 }
 

@@ -16,7 +16,7 @@
 - [x] 3.1 Implement the per-driver state machine and timing rules using injectable clock and random sources; verify tests cover inclusive timing bounds, the 60-second idle threshold, five-second rolls, legal transitions, and no `YELLOW -> RED`.
 - [x] 3.2 Implement one goroutine per driver with synchronized assignment and timer commands; verify duplicate assignment requests do not start extra work or reset deadlines.
 - [x] 3.3 Implement prompt `202 Accepted` assignment handling and completion callbacks; verify HTTP responses do not wait for the simulated duration and completion retries are harmless.
-- [ ] 3.4 Persist selected red/green deadlines through Delivery before starting local timers; verify restart tests resume those deadlines without rerolling.
+- [x] 3.4 Persist selected red/green deadlines through Delivery before starting local timers; verify restart tests resume those deadlines without rerolling.
 
 ## 4. Operations and packaging
 

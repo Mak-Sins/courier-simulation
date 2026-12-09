@@ -95,9 +95,18 @@ func run() error {
 			stop()
 			return errors.Join(err, shutdownServer(server))
 		}
+		driverActionProcessor, err := simulation.NewDriverActionProcessor(manager, deliveryAPI)
+		if err != nil {
+			stop()
+			return errors.Join(err, shutdownServer(server))
+		}
 		completionErrors := make(chan error, 1)
 		go func() {
 			completionErrors <- completionProcessor.Run(ctx)
+		}()
+		driverActionErrors := make(chan error, 1)
+		go func() {
+			driverActionErrors <- driverActionProcessor.Run(ctx)
 		}()
 
 		server.SetAssignmentService(manager)
@@ -125,6 +134,17 @@ func run() error {
 				err = errors.Join(err, shutdownErr)
 			}
 			return fmt.Errorf("completion processor failed: %w", err)
+		case err := <-driverActionErrors:
+			if err == nil {
+				err = errors.New("driver action processor stopped unexpectedly")
+			}
+			stop()
+			server.SetReady(false)
+			server.SetAssignmentService(nil)
+			if shutdownErr := shutdownServer(server); shutdownErr != nil {
+				err = errors.Join(err, shutdownErr)
+			}
+			return fmt.Errorf("driver action processor failed: %w", err)
 		case <-ctx.Done():
 			server.SetReady(false)
 			server.SetAssignmentService(nil)

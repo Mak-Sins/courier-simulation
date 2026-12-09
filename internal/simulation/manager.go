@@ -27,8 +27,9 @@ type TimerFactory interface {
 }
 
 type ManagerOptions struct {
-	Clock        Clock
-	TimerFactory TimerFactory
+	Clock         Clock
+	TimerFactory  TimerFactory
+	RandomFactory func() RandomSource
 }
 
 type DriverRuntime struct {
@@ -46,7 +47,8 @@ const (
 type DueKind string
 
 const (
-	DriverTransitionDue     DueKind = "driver_transition"
+	DriverActionDue         DueKind = "driver_action"
+	DriverActionFailed      DueKind = "driver_action_failed"
 	AssignmentCompletionDue DueKind = "assignment_completion"
 )
 
@@ -55,6 +57,8 @@ type DueEvent struct {
 	Kind       DueKind
 	Deadline   time.Time
 	Assignment delivery.AssignmentRequest
+	Action     *Action
+	Err        error
 }
 
 type Manager struct {
@@ -74,11 +78,12 @@ type driverWorker struct {
 	manager         *Manager
 	driverID        string
 	snapshot        delivery.DriverSnapshot
+	machine         *Machine
 	assignment      *delivery.AssignmentRequest
 	driverTimer     Timer
 	assignmentTimer Timer
 	commands        chan any
-	ready           chan struct{}
+	ready           chan error
 }
 
 type assignCommand struct {
@@ -91,9 +96,8 @@ type assignResult struct {
 	err         error
 }
 
-type armTimerCommand struct {
-	deadline time.Time
-	result   chan error
+type confirmActionCommand struct {
+	result chan error
 }
 
 type reconcileCommand struct {
@@ -117,6 +121,7 @@ func NewManager(ctx context.Context, runtimes []DriverRuntime, options ManagerOp
 	if timers == nil {
 		timers = realTimerFactory{}
 	}
+	randomFactory := options.RandomFactory
 
 	managerContext, cancel := context.WithCancel(ctx)
 	manager := &Manager{
@@ -139,12 +144,26 @@ func NewManager(ctx context.Context, runtimes []DriverRuntime, options ManagerOp
 			cancel()
 			return nil, fmt.Errorf("duplicate simulation driver %q", driverID)
 		}
+		var random RandomSource
+		if randomFactory != nil {
+			random = randomFactory()
+			if random == nil {
+				cancel()
+				return nil, errors.New("random factory returned a nil source")
+			}
+		}
+		machine, err := NewMachine(runtime.Snapshot, clock, random)
+		if err != nil {
+			cancel()
+			return nil, fmt.Errorf("create machine for driver %q: %w", driverID, err)
+		}
 		worker := &driverWorker{
 			manager:  manager,
 			driverID: driverID,
 			snapshot: cloneSnapshot(runtime.Snapshot),
+			machine:  machine,
 			commands: make(chan any),
-			ready:    make(chan struct{}),
+			ready:    make(chan error, 1),
 		}
 		if runtime.Assignment != nil {
 			worker.assignment = assignmentRequest(*runtime.Assignment)
@@ -158,7 +177,12 @@ func NewManager(ctx context.Context, runtimes []DriverRuntime, options ManagerOp
 	}
 	for _, worker := range manager.workers {
 		select {
-		case <-worker.ready:
+		case err := <-worker.ready:
+			if err != nil {
+				manager.cancel()
+				manager.wg.Wait()
+				return nil, fmt.Errorf("start driver %q: %w", worker.driverID, err)
+			}
 		case <-manager.ctx.Done():
 			manager.cancel()
 			manager.wg.Wait()
@@ -206,17 +230,14 @@ func (m *Manager) Assign(ctx context.Context, request delivery.AssignmentRequest
 	}
 }
 
-// ArmDriverTimer arms a deadline only after the caller has persisted it in Delivery.
-func (m *Manager) ArmDriverTimer(ctx context.Context, driverID string, deadline time.Time) error {
-	if deadline.IsZero() {
-		return errors.New("driver timer deadline is required")
-	}
+// ConfirmDriverAction confirms a successful Delivery action and arms the next persisted deadline.
+func (m *Manager) ConfirmDriverAction(ctx context.Context, driverID string) error {
 	worker, err := m.worker(driverID)
 	if err != nil {
 		return err
 	}
 	result := make(chan error, 1)
-	if err := m.enqueue(ctx, worker, armTimerCommand{deadline: deadline, result: result}); err != nil {
+	if err := m.enqueue(ctx, worker, confirmActionCommand{result: result}); err != nil {
 		return err
 	}
 	select {
@@ -286,8 +307,11 @@ func (m *Manager) enqueue(ctx context.Context, worker *driverWorker, command any
 
 func (w *driverWorker) run() {
 	defer w.manager.wg.Done()
-	w.armRestoredTimers()
-	close(w.ready)
+	if err := w.armRestoredTimers(); err != nil {
+		w.ready <- err
+		return
+	}
+	w.ready <- nil
 
 	var driverTimerC, assignmentTimerC <-chan time.Time
 	if w.driverTimer != nil {
@@ -307,24 +331,23 @@ func (w *driverWorker) run() {
 			case assignCommand:
 				disposition, err := w.assign(command.request)
 				command.result <- assignResult{disposition: disposition, err: err}
-			case armTimerCommand:
-				command.result <- w.armDriverTimer(command.deadline)
+			case confirmActionCommand:
+				command.result <- w.confirmDriverAction()
 			case reconcileCommand:
 				command.result <- w.reconcile(command.runtime)
 			}
 			driverTimerC = timerChannel(w.driverTimer)
 			assignmentTimerC = timerChannel(w.assignmentTimer)
 		case <-driverTimerC:
-			deadline := *w.snapshot.NextTransitionAt
 			w.stopDriverTimer()
-			if !w.emit(DueEvent{
-				DriverID: w.driverID,
-				Kind:     DriverTransitionDue,
-				Deadline: deadline,
-			}) {
+			driverTimerC = nil
+			if err := w.planDriverAction(); err != nil {
+				if !w.emit(DueEvent{DriverID: w.driverID, Kind: DriverActionFailed, Err: err}) {
+					return
+				}
 				return
 			}
-			driverTimerC = nil
+			driverTimerC = timerChannel(w.driverTimer)
 		case <-assignmentTimerC:
 			request := *w.assignment
 			w.stopAssignmentTimer()
@@ -376,38 +399,73 @@ func (w *driverWorker) armDriverTimer(deadline time.Time) error {
 		return ErrDriverHasActiveAssignment
 	}
 	w.stopDriverTimer()
-	deadlineCopy := deadline
-	w.snapshot.NextTransitionAt = &deadlineCopy
+	w.snapshot = w.machine.Snapshot()
 	w.driverTimer = w.manager.timers.NewTimer(remaining(deadline, w.manager.clock.Now()))
 	return nil
+}
+
+func (w *driverWorker) confirmDriverAction() error {
+	if err := w.machine.Confirm(); err != nil {
+		return err
+	}
+	w.snapshot = w.machine.Snapshot()
+	if w.assignment != nil {
+		return nil
+	}
+	deadline, exists := w.machine.NextDeadline()
+	if exists {
+		return w.armDriverTimer(deadline)
+	}
+	return w.planDriverAction()
 }
 
 func (w *driverWorker) reconcile(runtime DriverRuntime) error {
 	if runtime.Snapshot.DriverID != w.driverID {
 		return errors.New("reconciled driver ID does not match worker")
 	}
+	if sameDriverState(w.snapshot, runtime.Snapshot) && sameAssignmentSnapshot(w.assignment, runtime.Assignment) {
+		return nil
+	}
+	machine, err := NewMachine(runtime.Snapshot, w.manager.clock, w.machine.random)
+	if err != nil {
+		return fmt.Errorf("create machine for reconciled driver %q: %w", w.driverID, err)
+	}
 	w.stopTimers()
 	w.snapshot = cloneSnapshot(runtime.Snapshot)
+	w.machine = machine
 	w.assignment = nil
 	if runtime.Assignment != nil {
 		w.assignment = assignmentRequest(*runtime.Assignment)
 	}
-	w.armRestoredTimers()
-	return nil
+	return w.armRestoredTimers()
 }
 
-func (w *driverWorker) armRestoredTimers() {
+func (w *driverWorker) armRestoredTimers() error {
 	if w.assignment != nil {
 		w.assignmentTimer = w.manager.timers.NewTimer(
 			remaining(w.assignment.CompletionDueAt, w.manager.clock.Now()),
 		)
-		return
+		return nil
 	}
-	if w.snapshot.State != delivery.DriverStateYellow && w.snapshot.NextTransitionAt != nil {
-		w.driverTimer = w.manager.timers.NewTimer(
-			remaining(*w.snapshot.NextTransitionAt, w.manager.clock.Now()),
-		)
+	return w.planDriverAction()
+}
+
+func (w *driverWorker) planDriverAction() error {
+	action, active, err := w.machine.NextAction()
+	if err != nil {
+		return err
 	}
+	if active {
+		actionCopy := cloneAction(action)
+		if !w.emit(DueEvent{DriverID: w.driverID, Kind: DriverActionDue, Action: &actionCopy}) {
+			return ErrManagerStopped
+		}
+		return nil
+	}
+	if deadline, exists := w.machine.NextDeadline(); exists {
+		return w.armDriverTimer(deadline)
+	}
+	return nil
 }
 
 func (w *driverWorker) stopTimers() {
@@ -522,6 +580,42 @@ func sameAssignment(left, right delivery.AssignmentRequest) bool {
 		left.OrderID == right.OrderID &&
 		left.DriverID == right.DriverID &&
 		left.CompletionDueAt.Equal(right.CompletionDueAt)
+}
+
+func sameAssignmentSnapshot(left *delivery.AssignmentRequest, right *delivery.ActiveAssignment) bool {
+	if left == nil || right == nil {
+		return left == nil && right == nil
+	}
+	return left.AssignmentID == right.AssignmentID &&
+		left.OrderID == right.OrderID &&
+		left.DriverID == right.DriverID &&
+		left.CompletionDueAt.Equal(right.CompletionDueAt)
+}
+
+func sameDriverState(left, right delivery.DriverSnapshot) bool {
+	if left.DriverID != right.DriverID ||
+		left.State != right.State ||
+		left.StateVersion != right.StateVersion ||
+		!left.StateChangedAt.Equal(right.StateChangedAt) ||
+		!sameOptionalString(left.ActiveAssignmentID, right.ActiveAssignmentID) ||
+		!sameOptionalTime(left.NextTransitionAt, right.NextTransitionAt) {
+		return false
+	}
+	return true
+}
+
+func sameOptionalString(left, right *string) bool {
+	if left == nil || right == nil {
+		return left == nil && right == nil
+	}
+	return *left == *right
+}
+
+func sameOptionalTime(left, right *time.Time) bool {
+	if left == nil || right == nil {
+		return left == nil && right == nil
+	}
+	return left.Equal(*right)
 }
 
 type realTimerFactory struct{}
