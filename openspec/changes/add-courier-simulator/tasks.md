@@ -8,8 +8,8 @@
 ## 2. Delivery API client and recovery
 
 - [x] 2.1 Implement typed Delivery snapshot, assignment, transition, deadline, and completion requests; verify contract tests cover paths, payloads, response codes, and timeout behavior against a fake Delivery server.
-- [ ] 2.2 Reconcile driver states, versions, and deadlines from the startup snapshot; verify tests restore active timers with remaining time and submit elapsed work once.
-- [ ] 2.3 Implement stable transition/event IDs and bounded idempotent callback retries; verify timeouts and duplicate responses reuse identical IDs and payloads.
+- [x] 2.2 Reconcile driver states, versions, and deadlines from the startup snapshot; verify tests restore active timers with remaining time and submit elapsed work once.
+- [x] 2.3 Implement stable transition/event IDs and bounded idempotent callback retries; verify timeouts and duplicate responses reuse identical IDs and payloads.
 
 ## 3. Driver simulation and assignment handling
 

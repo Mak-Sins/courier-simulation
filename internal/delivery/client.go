@@ -29,6 +29,20 @@ type HTTPError struct {
 	Body       string
 }
 
+type TransportError struct {
+	Method string
+	Path   string
+	Err    error
+}
+
+func (e *TransportError) Error() string {
+	return fmt.Sprintf("Delivery request %s %s failed: %v", e.Method, e.Path, e.Err)
+}
+
+func (e *TransportError) Unwrap() error {
+	return e.Err
+}
+
 func (e *HTTPError) Error() string {
 	if e.Outcome != "" {
 		return fmt.Sprintf("Delivery returned HTTP %d (%s) for %s %s", e.StatusCode, e.Outcome, e.Method, e.Path)
@@ -158,7 +172,11 @@ func (c *Client) do(
 
 	response, err := c.httpClient.Do(request)
 	if err != nil {
-		return fmt.Errorf("send Delivery %s %s request: %w", method, endpoint.EscapedPath(), err)
+		return &TransportError{
+			Method: method,
+			Path:   endpoint.EscapedPath(),
+			Err:    err,
+		}
 	}
 	defer response.Body.Close()
 
@@ -177,7 +195,11 @@ func (c *Client) do(
 func newHTTPError(method string, endpoint *url.URL, response *http.Response) error {
 	body, err := io.ReadAll(io.LimitReader(response.Body, maxErrorBodyBytes+1))
 	if err != nil {
-		return fmt.Errorf("read Delivery HTTP %d response body: %w", response.StatusCode, err)
+		return &TransportError{
+			Method: method,
+			Path:   endpoint.EscapedPath(),
+			Err:    fmt.Errorf("read HTTP %d response body: %w", response.StatusCode, err),
+		}
 	}
 	if len(body) > maxErrorBodyBytes {
 		body = body[:maxErrorBodyBytes]
