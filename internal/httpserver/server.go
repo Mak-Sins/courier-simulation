@@ -2,15 +2,31 @@ package httpserver
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
+	"log/slog"
 	"net/http"
+	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/Mak-Sins/courier-simulation/internal/delivery"
+	"github.com/Mak-Sins/courier-simulation/internal/simulation"
 )
 
+const maxAssignmentBodyBytes = 1 << 20
+
+type AssignmentService interface {
+	Assign(context.Context, delivery.AssignmentRequest) (simulation.AssignmentDisposition, error)
+}
+
 type Server struct {
-	httpServer *http.Server
-	ready      atomic.Bool
+	httpServer        *http.Server
+	ready             atomic.Bool
+	assignmentMu      sync.RWMutex
+	assignmentService AssignmentService
 }
 
 func New(address string) *Server {
@@ -28,6 +44,7 @@ func New(address string) *Server {
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte("ready\n"))
 	})
+	mux.HandleFunc("POST /internal/v1/assignments", s.handleAssignment)
 
 	s.httpServer = &http.Server{
 		Addr:              address,
@@ -44,6 +61,75 @@ func (s *Server) Handler() http.Handler {
 // SetReady reports whether Delivery snapshot reconciliation has completed successfully.
 func (s *Server) SetReady(ready bool) {
 	s.ready.Store(ready)
+}
+
+func (s *Server) SetAssignmentService(service AssignmentService) {
+	s.assignmentMu.Lock()
+	s.assignmentService = service
+	s.assignmentMu.Unlock()
+}
+
+func (s *Server) handleAssignment(w http.ResponseWriter, r *http.Request) {
+	request, err := decodeAssignment(w, r)
+	if err != nil {
+		status := http.StatusBadRequest
+		var maxBytesError *http.MaxBytesError
+		if errors.As(err, &maxBytesError) {
+			status = http.StatusRequestEntityTooLarge
+		}
+		http.Error(w, err.Error(), status)
+		return
+	}
+	if request.AssignmentID == "" || request.OrderID == "" || request.DriverID == "" ||
+		request.CompletionDueAt.IsZero() {
+		http.Error(w, "assignmentId, orderId, driverId, and completionDueAt are required", http.StatusBadRequest)
+		return
+	}
+
+	s.assignmentMu.RLock()
+	service := s.assignmentService
+	s.assignmentMu.RUnlock()
+	if service == nil {
+		http.Error(w, "assignment service is not ready", http.StatusServiceUnavailable)
+		return
+	}
+
+	if _, err := service.Assign(r.Context(), request); err != nil {
+		switch {
+		case errors.Is(err, simulation.ErrAssignmentConflict),
+			errors.Is(err, simulation.ErrDriverHasActiveAssignment):
+			http.Error(w, err.Error(), http.StatusConflict)
+		case errors.Is(err, simulation.ErrDriverNotFound):
+			http.Error(w, err.Error(), http.StatusNotFound)
+		case errors.Is(err, simulation.ErrManagerStopped):
+			http.Error(w, "assignment service is not available", http.StatusServiceUnavailable)
+		default:
+			slog.Error("failed to schedule courier assignment", "assignment_id", request.AssignmentID, "error", err)
+			http.Error(w, "failed to schedule assignment", http.StatusInternalServerError)
+		}
+		return
+	}
+
+	w.WriteHeader(http.StatusAccepted)
+}
+
+func decodeAssignment(w http.ResponseWriter, r *http.Request) (delivery.AssignmentRequest, error) {
+	r.Body = http.MaxBytesReader(w, r.Body, maxAssignmentBodyBytes)
+	decoder := json.NewDecoder(r.Body)
+	decoder.DisallowUnknownFields()
+
+	var request delivery.AssignmentRequest
+	if err := decoder.Decode(&request); err != nil {
+		return delivery.AssignmentRequest{}, fmt.Errorf("decode assignment request: %w", err)
+	}
+	var trailing any
+	if err := decoder.Decode(&trailing); !errors.Is(err, io.EOF) {
+		if err == nil {
+			return delivery.AssignmentRequest{}, errors.New("assignment request must contain one JSON value")
+		}
+		return delivery.AssignmentRequest{}, fmt.Errorf("decode trailing assignment request data: %w", err)
+	}
+	return request, nil
 }
 
 func (s *Server) ListenAndServe() error {

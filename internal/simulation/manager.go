@@ -58,15 +58,16 @@ type DueEvent struct {
 }
 
 type Manager struct {
-	ctx       context.Context
-	cancel    context.CancelFunc
-	clock     Clock
-	timers    TimerFactory
-	workers   map[string]*driverWorker
-	events    chan DueEvent
-	done      chan struct{}
-	wg        sync.WaitGroup
-	closeOnce sync.Once
+	ctx              context.Context
+	cancel           context.CancelFunc
+	clock            Clock
+	timers           TimerFactory
+	workers          map[string]*driverWorker
+	driverEvents     chan DueEvent
+	assignmentEvents chan DueEvent
+	done             chan struct{}
+	wg               sync.WaitGroup
+	closeOnce        sync.Once
 }
 
 type driverWorker struct {
@@ -119,13 +120,14 @@ func NewManager(ctx context.Context, runtimes []DriverRuntime, options ManagerOp
 
 	managerContext, cancel := context.WithCancel(ctx)
 	manager := &Manager{
-		ctx:     managerContext,
-		cancel:  cancel,
-		clock:   clock,
-		timers:  timers,
-		workers: make(map[string]*driverWorker, len(runtimes)),
-		events:  make(chan DueEvent, max(1, len(runtimes)*2)),
-		done:    make(chan struct{}),
+		ctx:              managerContext,
+		cancel:           cancel,
+		clock:            clock,
+		timers:           timers,
+		workers:          make(map[string]*driverWorker, len(runtimes)),
+		driverEvents:     make(chan DueEvent, max(1, len(runtimes))),
+		assignmentEvents: make(chan DueEvent, max(1, len(runtimes))),
+		done:             make(chan struct{}),
 	}
 	for _, runtime := range runtimes {
 		if err := validateRuntime(runtime); err != nil {
@@ -166,14 +168,19 @@ func NewManager(ctx context.Context, runtimes []DriverRuntime, options ManagerOp
 
 	go func() {
 		manager.wg.Wait()
-		close(manager.events)
+		close(manager.driverEvents)
+		close(manager.assignmentEvents)
 		close(manager.done)
 	}()
 	return manager, nil
 }
 
-func (m *Manager) Events() <-chan DueEvent {
-	return m.events
+func (m *Manager) DriverEvents() <-chan DueEvent {
+	return m.driverEvents
+}
+
+func (m *Manager) AssignmentEvents() <-chan DueEvent {
+	return m.assignmentEvents
 }
 
 // Assign serializes an assignment accepted by Delivery; duplicate content reuses its timer.
@@ -335,8 +342,12 @@ func (w *driverWorker) run() {
 }
 
 func (w *driverWorker) emit(event DueEvent) bool {
+	events := w.manager.driverEvents
+	if event.Kind == AssignmentCompletionDue {
+		events = w.manager.assignmentEvents
+	}
 	select {
-	case w.manager.events <- event:
+	case events <- event:
 		return true
 	case <-w.manager.ctx.Done():
 		return false

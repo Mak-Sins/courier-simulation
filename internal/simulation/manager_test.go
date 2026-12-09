@@ -87,7 +87,7 @@ func TestDuplicateAssignmentDoesNotStartOrResetTimer(t *testing.T) {
 	}
 
 	assignmentTimer.fire()
-	event := receiveDueEvent(t, manager.Events())
+	event := receiveDueEvent(t, manager.AssignmentEvents())
 	if event.Kind != AssignmentCompletionDue ||
 		event.DriverID != request.DriverID ||
 		event.Assignment.AssignmentID != request.AssignmentID ||
@@ -103,7 +103,7 @@ func TestDuplicateAssignmentDoesNotStartOrResetTimer(t *testing.T) {
 		t.Fatalf("timer creations after expired duplicate = %d, want 2", got)
 	}
 	select {
-	case event := <-manager.Events():
+	case event := <-manager.AssignmentEvents():
 		t.Fatalf("duplicate assignment emitted another timer event: %+v", event)
 	default:
 	}
@@ -220,7 +220,7 @@ func TestManagerArmsPersistedDriverDeadlineOnCommand(t *testing.T) {
 	}
 
 	timers.timer(0).fire()
-	event := receiveDueEvent(t, manager.Events())
+	event := receiveDueEvent(t, manager.DriverEvents())
 	if event.Kind != DriverTransitionDue || event.DriverID != "driver-01" || !event.Deadline.Equal(deadline) {
 		t.Fatalf("driver timer event = %+v, want transition due at %s", event, deadline)
 	}
@@ -259,7 +259,7 @@ func TestManagerRestoresActiveAssignmentDeadline(t *testing.T) {
 	}
 
 	timers.timer(0).fire()
-	event := receiveDueEvent(t, manager.Events())
+	event := receiveDueEvent(t, manager.AssignmentEvents())
 	if event.Kind != AssignmentCompletionDue || event.Assignment.AssignmentID != assignment.AssignmentID {
 		t.Fatalf("restored assignment event = %+v, want completion due", event)
 	}
