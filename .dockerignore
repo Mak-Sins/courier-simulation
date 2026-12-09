@@ -1,0 +1,7 @@
+.git
+.gitignore
+.vscode
+openspec
+*.md
+coverage.out
+**/*_test.go

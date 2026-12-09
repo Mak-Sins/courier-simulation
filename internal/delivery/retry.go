@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"net/http"
 	"time"
+
+	"github.com/Mak-Sins/courier-simulation/internal/metrics"
 )
 
 type RetryPolicy struct {
@@ -40,7 +42,7 @@ func NewRetryingClient(client *Client, policy RetryPolicy) (*RetryingClient, err
 
 func (c *RetryingClient) GetSnapshot(ctx context.Context) (Snapshot, error) {
 	var snapshot Snapshot
-	err := c.retry(ctx, func() error {
+	err := c.retry(ctx, "snapshot", func() error {
 		result, err := c.client.GetSnapshot(ctx)
 		if err == nil {
 			snapshot = result
@@ -57,7 +59,7 @@ func (c *RetryingClient) ApplyTransition(
 ) (CommandResponse, error) {
 	request = cloneTransitionRequest(request)
 	var response CommandResponse
-	err := c.retry(ctx, func() error {
+	err := c.retry(ctx, "transition", func() error {
 		result, err := c.client.ApplyTransition(ctx, driverID, request)
 		if err == nil {
 			response = result
@@ -73,7 +75,7 @@ func (c *RetryingClient) ScheduleDeadline(
 	request DeadlineRequest,
 ) (CommandResponse, error) {
 	var response CommandResponse
-	err := c.retry(ctx, func() error {
+	err := c.retry(ctx, "deadline", func() error {
 		result, err := c.client.ScheduleDeadline(ctx, driverID, request)
 		if err == nil {
 			response = result
@@ -89,7 +91,7 @@ func (c *RetryingClient) CompleteAssignment(
 	request CompletionRequest,
 ) (CommandResponse, error) {
 	var response CommandResponse
-	err := c.retry(ctx, func() error {
+	err := c.retry(ctx, "completion", func() error {
 		result, err := c.client.CompleteAssignment(ctx, assignmentID, request)
 		if err == nil {
 			response = result
@@ -99,7 +101,7 @@ func (c *RetryingClient) CompleteAssignment(
 	return response, err
 }
 
-func (c *RetryingClient) retry(ctx context.Context, operation func() error) error {
+func (c *RetryingClient) retry(ctx context.Context, operationName string, operation func() error) error {
 	backoff := c.policy.InitialBackoff
 	for attempt := 1; attempt <= c.policy.MaxAttempts; attempt++ {
 		if err := ctx.Err(); err != nil {
@@ -112,6 +114,7 @@ func (c *RetryingClient) retry(ctx context.Context, operation func() error) erro
 		if attempt == c.policy.MaxAttempts || !retryable(err) {
 			return err
 		}
+		metrics.ObserveRetry(operationName)
 		if err := wait(ctx, backoff); err != nil {
 			return fmt.Errorf("wait before retrying Delivery request: %w", err)
 		}

@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/Mak-Sins/courier-simulation/internal/delivery"
+	"github.com/Mak-Sins/courier-simulation/internal/metrics"
 )
 
 var (
@@ -134,6 +135,9 @@ func NewManager(ctx context.Context, runtimes []DriverRuntime, options ManagerOp
 		assignmentEvents: make(chan DueEvent, max(1, len(runtimes))),
 		done:             make(chan struct{}),
 	}
+	metrics.SetActiveDrivers(len(runtimes))
+	metrics.SetActiveAssignmentTimers(0)
+	metrics.SetActiveDriverTimers(0)
 	for _, runtime := range runtimes {
 		if err := validateRuntime(runtime); err != nil {
 			cancel()
@@ -278,6 +282,9 @@ func (m *Manager) ReconcileDriver(ctx context.Context, runtime DriverRuntime) er
 func (m *Manager) Close() {
 	m.closeOnce.Do(m.cancel)
 	<-m.done
+	metrics.SetActiveDrivers(0)
+	metrics.SetActiveAssignmentTimers(0)
+	metrics.SetActiveDriverTimers(0)
 }
 
 func (m *Manager) worker(driverID string) (*driverWorker, error) {
@@ -391,6 +398,7 @@ func (w *driverWorker) assign(request delivery.AssignmentRequest) (AssignmentDis
 	copy := request
 	w.assignment = &copy
 	w.assignmentTimer = w.manager.timers.NewTimer(remaining(request.CompletionDueAt, w.manager.clock.Now()))
+	metrics.AddActiveAssignmentTimers(1)
 	return AssignmentScheduled, nil
 }
 
@@ -401,6 +409,7 @@ func (w *driverWorker) armDriverTimer(deadline time.Time) error {
 	w.stopDriverTimer()
 	w.snapshot = w.machine.Snapshot()
 	w.driverTimer = w.manager.timers.NewTimer(remaining(deadline, w.manager.clock.Now()))
+	metrics.AddActiveDriverTimers(1)
 	return nil
 }
 
@@ -445,6 +454,7 @@ func (w *driverWorker) armRestoredTimers() error {
 		w.assignmentTimer = w.manager.timers.NewTimer(
 			remaining(w.assignment.CompletionDueAt, w.manager.clock.Now()),
 		)
+		metrics.AddActiveAssignmentTimers(1)
 		return nil
 	}
 	return w.planDriverAction()
@@ -477,6 +487,7 @@ func (w *driverWorker) stopDriverTimer() {
 	if w.driverTimer != nil {
 		w.driverTimer.Stop()
 		w.driverTimer = nil
+		metrics.AddActiveDriverTimers(-1)
 	}
 }
 
@@ -484,6 +495,7 @@ func (w *driverWorker) stopAssignmentTimer() {
 	if w.assignmentTimer != nil {
 		w.assignmentTimer.Stop()
 		w.assignmentTimer = nil
+		metrics.AddActiveAssignmentTimers(-1)
 	}
 }
 

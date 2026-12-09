@@ -142,6 +142,37 @@ func TestAssignmentReturnsServiceUnavailableUntilConfigured(t *testing.T) {
 	}
 }
 
+func TestMetricsEndpointExposesNoIdentifierLabels(t *testing.T) {
+	server := New(":8090")
+	server.SetReady(true)
+	request := httptest.NewRequest(http.MethodGet, "/metrics", nil)
+	response := httptest.NewRecorder()
+
+	server.Handler().ServeHTTP(response, request)
+
+	if response.Code != http.StatusOK {
+		t.Fatalf("metrics status = %d, want %d", response.Code, http.StatusOK)
+	}
+	body := response.Body.String()
+	for _, name := range []string{
+		"courier_simulator_ready",
+		"courier_simulator_active_driver_goroutines",
+		"courier_simulator_transitions_total",
+		"courier_simulator_active_assignment_timers",
+		"courier_simulator_http_requests_total",
+		"courier_simulator_delivery_retries_total",
+	} {
+		if !strings.Contains(body, name) {
+			t.Errorf("metrics body does not expose %s", name)
+		}
+	}
+	for _, forbidden := range []string{"assignmentId=", "orderId=", "driverId=", "assignment_id="} {
+		if strings.Contains(body, forbidden) {
+			t.Errorf("metrics body contains identifier label %q", forbidden)
+		}
+	}
+}
+
 type stubAssignmentService struct {
 	disposition simulation.AssignmentDisposition
 	err         error

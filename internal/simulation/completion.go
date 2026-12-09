@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/Mak-Sins/courier-simulation/internal/delivery"
+	"github.com/Mak-Sins/courier-simulation/internal/metrics"
 )
 
 type CompletionAPI interface {
@@ -51,14 +52,18 @@ func (p *CompletionProcessor) Process(ctx context.Context, event DueEvent) error
 		CompletionEventID: delivery.StableCompletionEventID(assignment.AssignmentID),
 		CompletedAt:       event.Deadline.Truncate(time.Millisecond),
 	}
+	start := time.Now()
 	response, err := p.api.CompleteAssignment(ctx, assignment.AssignmentID, request)
 	if err != nil {
+		metrics.ObserveCallback("completion", "error", time.Since(start).Seconds())
 		return fmt.Errorf("complete assignment %q in Delivery: %w", assignment.AssignmentID, err)
 	}
 	if response.Outcome != "COMPLETED" && response.Outcome != "ALREADY_COMPLETED" {
+		metrics.ObserveCallback("completion", "unexpected", time.Since(start).Seconds())
 		return fmt.Errorf("Delivery returned unexpected completion outcome %q for assignment %q",
 			response.Outcome, assignment.AssignmentID)
 	}
+	metrics.ObserveCallback("completion", "success", time.Since(start).Seconds())
 
 	snapshot, err := p.api.GetSnapshot(ctx)
 	if err != nil {

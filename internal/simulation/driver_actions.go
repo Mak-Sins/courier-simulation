@@ -4,8 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/Mak-Sins/courier-simulation/internal/delivery"
+	"github.com/Mak-Sins/courier-simulation/internal/metrics"
 )
 
 type DriverActionAPI interface {
@@ -52,23 +54,34 @@ func (p *DriverActionProcessor) Process(ctx context.Context, event DueEvent) err
 
 	var response delivery.CommandResponse
 	var err error
+	start := time.Now()
 	if action.Deadline != nil {
 		response, err = p.api.ScheduleDeadline(ctx, event.DriverID, *action.Deadline)
 	} else {
 		response, err = p.api.ApplyTransition(ctx, event.DriverID, *action.Transition)
 	}
+	outcome := "success"
 	if err != nil {
 		if isStaleAction(err) {
+			metrics.ObserveCallback("transition", "stale", time.Since(start).Seconds())
 			return p.reconcileDriver(ctx, event.DriverID)
 		}
+		metrics.ObserveCallback("transition", "error", time.Since(start).Seconds())
 		return fmt.Errorf("apply simulation action for driver %q: %w", event.DriverID, err)
 	}
 	if response.Outcome != "APPLIED" && response.Outcome != "IDEMPOTENT_REPLAY" {
+		metrics.ObserveCallback("transition", "unexpected", time.Since(start).Seconds())
 		return fmt.Errorf("Delivery returned unexpected action outcome %q for driver %q",
 			response.Outcome, event.DriverID)
 	}
 	if err := p.manager.ConfirmDriverAction(ctx, event.DriverID); err != nil {
 		return fmt.Errorf("confirm Delivery action for driver %q: %w", event.DriverID, err)
+	}
+	if action.Transition != nil {
+		metrics.ObserveTransition(string(action.Transition.TargetState))
+		metrics.ObserveCallback("transition", outcome, time.Since(start).Seconds())
+	} else {
+		metrics.ObserveCallback("deadline", outcome, time.Since(start).Seconds())
 	}
 	return nil
 }

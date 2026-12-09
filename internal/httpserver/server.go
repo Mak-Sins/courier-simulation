@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/Mak-Sins/courier-simulation/internal/delivery"
+	"github.com/Mak-Sins/courier-simulation/internal/metrics"
 	"github.com/Mak-Sins/courier-simulation/internal/simulation"
 )
 
@@ -45,10 +46,11 @@ func New(address string) *Server {
 		_, _ = w.Write([]byte("ready\n"))
 	})
 	mux.HandleFunc("POST /internal/v1/assignments", s.handleAssignment)
+	mux.Handle("/metrics", metrics.Handler())
 
 	s.httpServer = &http.Server{
 		Addr:              address,
-		Handler:           mux,
+		Handler:           metricsMiddleware(mux),
 		ReadHeaderTimeout: 5 * time.Second,
 	}
 	return s
@@ -61,6 +63,7 @@ func (s *Server) Handler() http.Handler {
 // SetReady reports whether Delivery snapshot reconciliation has completed successfully.
 func (s *Server) SetReady(ready bool) {
 	s.ready.Store(ready)
+	metrics.SetReady(ready)
 }
 
 func (s *Server) SetAssignmentService(service AssignmentService) {
@@ -142,4 +145,34 @@ func (s *Server) ListenAndServe() error {
 
 func (s *Server) Shutdown(ctx context.Context) error {
 	return s.httpServer.Shutdown(ctx)
+}
+
+type metricsResponseWriter struct {
+	http.ResponseWriter
+	status int
+}
+
+func (w *metricsResponseWriter) WriteHeader(status int) {
+	w.status = status
+	w.ResponseWriter.WriteHeader(status)
+}
+
+func (w *metricsResponseWriter) Write(body []byte) (int, error) {
+	if w.status == 0 {
+		w.status = http.StatusOK
+	}
+	return w.ResponseWriter.Write(body)
+}
+
+func metricsMiddleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		start := time.Now()
+		recorder := &metricsResponseWriter{ResponseWriter: w}
+		next.ServeHTTP(recorder, r)
+		status := recorder.status
+		if status == 0 {
+			status = http.StatusOK
+		}
+		metrics.ObserveHTTP(r.Method, status, time.Since(start).Seconds())
+	})
 }

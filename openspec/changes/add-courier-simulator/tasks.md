@@ -20,9 +20,9 @@
 
 ## 4. Operations and packaging
 
-- [ ] 4.1 Add Prometheus metrics for readiness, active driver goroutines, transitions, assignment timers, HTTP outcomes, retries, and durations; verify the scrape endpoint exposes bounded labels without individual IDs.
-- [ ] 4.2 Run the full Go test suite with the race detector and document the result; verify `go test -race ./...` passes.
-- [ ] 4.3 Add a multi-stage Go Dockerfile and `.dockerignore`, plus configuration and run documentation; verify the image builds, runs as non-root, and passes its health check.
+- [x] 4.1 Add Prometheus metrics for readiness, active driver goroutines, transitions, assignment timers, HTTP outcomes, retries, and durations; verify the scrape endpoint exposes bounded labels without individual IDs.
+- [x] 4.2 Run the full Go test suite with the race detector and document the result; verify `go test -race ./...` passes.
+- [x] 4.3 Add a multi-stage Go Dockerfile and `.dockerignore`, plus configuration and run documentation; verify the image builds, runs as non-root, and passes its health check.
 
 ## Workflow follow-up
 
