@@ -63,6 +63,7 @@ func (p *CompletionProcessor) Process(ctx context.Context, event DueEvent) error
 		return fmt.Errorf("Delivery returned unexpected completion outcome %q for assignment %q",
 			response.Outcome, assignment.AssignmentID)
 	}
+	metrics.ObserveProgress()
 	metrics.ObserveCallback("completion", "success", time.Since(start).Seconds())
 
 	snapshot, err := p.api.GetSnapshot(ctx)

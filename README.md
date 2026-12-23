@@ -33,6 +33,23 @@ Delivery at `DELIVERY_BASE_URL` (default `http://localhost:8080`).
 - `POST /internal/v1/assignments`
 - `GET /metrics`
 
+### Progress metric
+
+`GET /metrics` exposes the label-free gauge
+`courier_simulator_last_progress_timestamp_seconds`. It is initialized to `0`
+when the process starts and is updated to the current Unix timestamp after
+Delivery accepts a driver-state transition or assignment-completion callback.
+It does not change for readiness reconciliation, deadline scheduling, failed
+callbacks, or stale transition responses.
+
+The gauge is in-memory and resets to `0` after a process restart; it represents
+progress observed during the current process lifetime, not historical
+progress. During an active load test, time since the last progress can be
+calculated as
+`time() - courier_simulator_last_progress_timestamp_seconds`. An idle
+simulator may have no recent transitions or completions, so interpret this
+signal alongside readiness and process restarts.
+
 ## Docker
 
 ```bash

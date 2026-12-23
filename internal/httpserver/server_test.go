@@ -156,6 +156,7 @@ func TestMetricsEndpointExposesNoIdentifierLabels(t *testing.T) {
 	body := response.Body.String()
 	for _, name := range []string{
 		"courier_simulator_ready",
+		"courier_simulator_last_progress_timestamp_seconds",
 		"courier_simulator_active_driver_goroutines",
 		"courier_simulator_transitions_total",
 		"courier_simulator_active_assignment_timers",

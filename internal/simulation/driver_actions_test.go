@@ -79,9 +79,15 @@ func TestDriverDeadlinesPersistBeforeTimersAndRestoreWithoutReroll(t *testing.T)
 				manager.Close()
 				t.Fatalf("NewDriverActionProcessor() error = %v", err)
 			}
+			progressBefore := lastProgressTimestamp(t)
 			if err := processor.Process(context.Background(), event); err != nil {
 				manager.Close()
 				t.Fatalf("Process(deadline) error = %v", err)
+			}
+			if progressAfter := lastProgressTimestamp(t); progressAfter != progressBefore {
+				manager.Close()
+				t.Fatalf("progress timestamp after deadline scheduling = %v, want unchanged %v",
+					progressAfter, progressBefore)
 			}
 			if len(api.deadlineRequests) != 1 ||
 				api.deadlineRequests[0].driverID != runtime.Snapshot.DriverID ||
@@ -168,8 +174,13 @@ func TestStaleTransitionReconcilesWithoutRetryingAsNewTransition(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewDriverActionProcessor() error = %v", err)
 	}
+	progressBefore := lastProgressTimestamp(t)
 	if err := processor.Process(context.Background(), staleEvent); err != nil {
 		t.Fatalf("Process(stale transition) error = %v", err)
+	}
+	if progressAfter := lastProgressTimestamp(t); progressAfter != progressBefore {
+		t.Fatalf("progress timestamp after stale transition = %v, want unchanged %v",
+			progressAfter, progressBefore)
 	}
 	if len(api.transitionRequests) != 1 || api.snapshotCalls != 1 {
 		t.Fatalf("transition calls/snapshot calls = %d/%d, want 1/1",
@@ -179,6 +190,82 @@ func TestStaleTransitionReconcilesWithoutRetryingAsNewTransition(t *testing.T) {
 	if refreshedAction.Action == nil || refreshedAction.Action.Deadline == nil ||
 		!refreshedAction.Action.Deadline.Deadline.Equal(deadline.Add(60*time.Second)) {
 		t.Fatalf("refreshed action = %+v, want new GREEN idle deadline", refreshedAction)
+	}
+}
+
+func TestAcceptedDriverTransitionUpdatesProgress(t *testing.T) {
+	now := time.Date(2026, 12, 9, 12, 0, 0, 0, time.UTC)
+	deadline := now
+	clock := &fakeClock{now: now}
+	timers := &manualTimerFactory{clock: clock}
+	manager, err := NewManager(context.Background(), []DriverRuntime{{
+		Snapshot: delivery.DriverSnapshot{
+			DriverID:         "driver-progress",
+			State:            delivery.DriverStateRed,
+			StateVersion:     1,
+			NextTransitionAt: &deadline,
+		},
+	}}, ManagerOptions{Clock: clock, TimerFactory: timers})
+	if err != nil {
+		t.Fatalf("NewManager() error = %v", err)
+	}
+	defer manager.Close()
+
+	event := receiveDueEvent(t, manager.DriverEvents())
+	if event.Action == nil || event.Action.Transition == nil {
+		t.Fatalf("initial driver event = %+v, want transition action", event)
+	}
+	processor, err := NewDriverActionProcessor(manager, &fakeDriverActionAPI{})
+	if err != nil {
+		t.Fatalf("NewDriverActionProcessor() error = %v", err)
+	}
+
+	progressBefore := lastProgressTimestamp(t)
+	time.Sleep(time.Millisecond)
+	if err := processor.Process(context.Background(), event); err != nil {
+		t.Fatalf("Process(accepted transition) error = %v", err)
+	}
+	if progressAfter := lastProgressTimestamp(t); progressAfter <= progressBefore {
+		t.Fatalf("progress timestamp after accepted transition = %v, want later than %v",
+			progressAfter, progressBefore)
+	}
+}
+
+func TestFailedDriverTransitionDoesNotUpdateProgress(t *testing.T) {
+	now := time.Date(2026, 12, 9, 12, 0, 0, 0, time.UTC)
+	deadline := now
+	clock := &fakeClock{now: now}
+	manager, err := NewManager(context.Background(), []DriverRuntime{{
+		Snapshot: delivery.DriverSnapshot{
+			DriverID:         "driver-error",
+			State:            delivery.DriverStateRed,
+			StateVersion:     1,
+			NextTransitionAt: &deadline,
+		},
+	}}, ManagerOptions{Clock: clock, TimerFactory: &manualTimerFactory{clock: clock}})
+	if err != nil {
+		t.Fatalf("NewManager() error = %v", err)
+	}
+	defer manager.Close()
+
+	event := receiveDueEvent(t, manager.DriverEvents())
+	if event.Action == nil || event.Action.Transition == nil {
+		t.Fatalf("initial driver event = %+v, want transition action", event)
+	}
+	processor, err := NewDriverActionProcessor(manager, &fakeDriverActionAPI{
+		transitionError: errors.New("Delivery unavailable"),
+	})
+	if err != nil {
+		t.Fatalf("NewDriverActionProcessor() error = %v", err)
+	}
+
+	progressBefore := lastProgressTimestamp(t)
+	if err := processor.Process(context.Background(), event); err == nil {
+		t.Fatal("Process(failed transition) error = nil, want an error")
+	}
+	if progressAfter := lastProgressTimestamp(t); progressAfter != progressBefore {
+		t.Fatalf("progress timestamp after failed transition = %v, want unchanged %v",
+			progressAfter, progressBefore)
 	}
 }
 

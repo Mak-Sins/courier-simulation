@@ -3,6 +3,7 @@ package metrics
 import (
 	"net/http"
 	"sync/atomic"
+	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
@@ -15,6 +16,10 @@ var (
 	readiness = prometheus.NewGauge(prometheus.GaugeOpts{
 		Name: "courier_simulator_ready",
 		Help: "Whether the simulator has reconciled successfully with Delivery.",
+	})
+	lastProgressTimestamp = prometheus.NewGauge(prometheus.GaugeOpts{
+		Name: "courier_simulator_last_progress_timestamp_seconds",
+		Help: "Unix timestamp of the latest successful driver transition or assignment completion in this process.",
 	})
 	activeDrivers = prometheus.NewGauge(prometheus.GaugeOpts{
 		Name: "courier_simulator_active_driver_goroutines",
@@ -55,6 +60,7 @@ var (
 func init() {
 	prometheus.MustRegister(
 		readiness,
+		lastProgressTimestamp,
 		activeDrivers,
 		transitions,
 		activeAssignmentTimers,
@@ -64,6 +70,7 @@ func init() {
 		retries,
 		callbackDurations,
 	)
+	lastProgressTimestamp.Set(0)
 	for _, target := range []string{"RED", "GREEN"} {
 		transitions.WithLabelValues(target).Add(0)
 	}
@@ -83,6 +90,10 @@ func SetReady(ready bool) {
 	} else {
 		readiness.Set(0)
 	}
+}
+
+func ObserveProgress() {
+	lastProgressTimestamp.Set(float64(time.Now().UnixNano()) / 1_000_000_000)
 }
 
 func SetActiveDrivers(count int) {

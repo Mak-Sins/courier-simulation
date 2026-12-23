@@ -82,6 +82,7 @@ func (p *DriverActionProcessor) Process(ctx context.Context, event DueEvent) err
 		return fmt.Errorf("confirm Delivery action for driver %q: %w", event.DriverID, err)
 	}
 	if action.Transition != nil {
+		metrics.ObserveProgress()
 		metrics.ObserveTransition(string(action.Transition.TargetState))
 		metrics.ObserveCallback("transition", outcome, time.Since(start).Seconds())
 	} else {

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -116,12 +117,19 @@ func TestCompletionProcessorRetriesStableCallbackAndReconcilesDriver(t *testing.
 	go func() {
 		runResult <- processor.Run(ctx)
 	}()
+	progressBefore := lastProgressTimestamp(t)
+	time.Sleep(time.Millisecond)
 	timers.timer(0).fire()
 	select {
 	case <-snapshotRead:
 	case <-time.After(time.Second):
 		cancel()
 		t.Fatal("completion event did not reach Delivery")
+	}
+	if progressAfter := lastProgressTimestamp(t); progressAfter <= progressBefore {
+		cancel()
+		t.Fatalf("progress timestamp after accepted completion = %v, want later than %v",
+			progressAfter, progressBefore)
 	}
 
 	event := DueEvent{
@@ -170,4 +178,63 @@ func TestCompletionProcessorRetriesStableCallbackAndReconcilesDriver(t *testing.
 		!request.CompletedAt.Equal(assignment.CompletionDueAt.Truncate(time.Millisecond)) {
 		t.Errorf("completion request = %+v, want stable event ID and persisted deadline", request)
 	}
+}
+
+func TestFailedCompletionDoesNotUpdateProgress(t *testing.T) {
+	now := time.Date(2026, 12, 9, 12, 0, 0, 0, time.UTC)
+	assignment := delivery.ActiveAssignment{
+		AssignmentID:    "assignment-error",
+		OrderID:         "order-error",
+		DriverID:        "driver-error",
+		CompletionDueAt: now.Add(time.Second),
+	}
+	assignmentID := assignment.AssignmentID
+	clock := &fakeClock{now: now}
+	manager, err := NewManager(context.Background(), []DriverRuntime{{
+		Snapshot: delivery.DriverSnapshot{
+			DriverID:           assignment.DriverID,
+			State:              delivery.DriverStateYellow,
+			StateVersion:       1,
+			ActiveAssignmentID: &assignmentID,
+		},
+		Assignment: &assignment,
+	}}, ManagerOptions{Clock: clock, TimerFactory: &manualTimerFactory{clock: clock}})
+	if err != nil {
+		t.Fatalf("NewManager() error = %v", err)
+	}
+	defer manager.Close()
+
+	processor, err := NewCompletionProcessor(manager, failedCompletionAPI{})
+	if err != nil {
+		t.Fatalf("NewCompletionProcessor() error = %v", err)
+	}
+	event := DueEvent{
+		DriverID:   assignment.DriverID,
+		Kind:       AssignmentCompletionDue,
+		Deadline:   assignment.CompletionDueAt,
+		Assignment: delivery.AssignmentRequest(assignment),
+	}
+
+	progressBefore := lastProgressTimestamp(t)
+	if err := processor.Process(context.Background(), event); err == nil {
+		t.Fatal("Process(failed completion) error = nil, want an error")
+	}
+	if progressAfter := lastProgressTimestamp(t); progressAfter != progressBefore {
+		t.Fatalf("progress timestamp after failed completion = %v, want unchanged %v",
+			progressAfter, progressBefore)
+	}
+}
+
+type failedCompletionAPI struct{}
+
+func (failedCompletionAPI) CompleteAssignment(
+	context.Context,
+	string,
+	delivery.CompletionRequest,
+) (delivery.CommandResponse, error) {
+	return delivery.CommandResponse{}, errors.New("Delivery unavailable")
+}
+
+func (failedCompletionAPI) GetSnapshot(context.Context) (delivery.Snapshot, error) {
+	return delivery.Snapshot{}, errors.New("snapshot should not be requested after a failed completion")
 }
